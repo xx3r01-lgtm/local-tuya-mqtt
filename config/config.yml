@@ -1,0 +1,8 @@
+mqtt:
+  host: 127.0.0.1
+  port: 1883
+  base_topic: tuya
+  client_id: tuya-mqtt
+  qos: 1
+  retain: true
+devices: []

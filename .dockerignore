@@ -1,0 +1,8 @@
+.git
+__pycache__
+*.pyc
+.venv
+.env
+data
+config/config.yml
+config/config.yml.tmp

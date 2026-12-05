@@ -1,0 +1,36 @@
+# MQTT credentials can be supplied with MQTT_USERNAME / MQTT_PASSWORD in .env.
+mqtt:
+  host: 127.0.0.1
+  port: 1883
+  base_topic: tuya
+  client_id: tuya-mqtt
+  qos: 1
+  retain: true
+
+devices:
+  - name: smart_plug
+    id: "YOUR_DEVICE_ID"
+    address: 192.168.1.120
+    local_key: "YOUR_LOCAL_KEY"
+    version: 3.3
+    poll_interval: 10
+    datapoints:
+      switch:
+        id: "1"
+        type: bool
+      # Example mappings only. Confirm DP IDs and scaling for your exact model.
+      voltage:
+        id: "20"
+        type: float
+        divisor: 10
+        unit: V
+      current:
+        id: "22"
+        type: float
+        divisor: 1000
+        unit: A
+      power:
+        id: "23"
+        type: float
+        divisor: 1000
+        unit: W

@@ -1,0 +1,31 @@
+services:
+  tuya-mqtt:
+    build: .
+    container_name: tuya-mqtt
+    restart: unless-stopped
+    network_mode: host
+    command: ["python", "-m", "tuya_mqtt.main", "--config", "/app/config/config.yml"]
+    volumes:
+      - ./config:/app/config:rw
+      - ./data:/data:rw
+    environment:
+      TZ: ${TZ:-UTC}
+      TUYA_CONFIG: /app/config/config.yml
+      MQTT_HOST: ${MQTT_HOST:-127.0.0.1}
+      MQTT_PORT: ${MQTT_PORT:-1883}
+      MQTT_USERNAME: ${MQTT_USERNAME:-}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:-}
+      MQTT_BASE_TOPIC: ${MQTT_BASE_TOPIC:-tuya}
+      MQTT_CLIENT_ID: ${MQTT_CLIENT_ID:-tuya-mqtt}
+      TUYA_DEBUG: ${TUYA_DEBUG:-}
+      SETUP_ENABLED: ${SETUP_ENABLED:-true}
+      SETUP_HOST: ${SETUP_HOST:-0.0.0.0}
+      SETUP_PORT: ${SETUP_PORT:-8000}
+      SETUP_USERNAME: ${SETUP_USERNAME:-}
+      SETUP_PASSWORD: ${SETUP_PASSWORD:-}
+    healthcheck:
+      test: ["CMD", "python", "-m", "tuya_mqtt.main", "--config", "/app/config/config.yml", "--check-config"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

@@ -1,5 +1,7 @@
 # tuya-mqtt
 
+coded with AI
+
 A standalone Docker-based bridge for **Tuya Wi-Fi devices → generic MQTT**. It does not require Home Assistant. Device communication on the LAN uses TinyTuya; the optional browser setup wizard uses Tuya's QR app-sharing login to obtain device metadata/local keys without a Tuya IoT developer project.
 
 > Tuya's app-sharing endpoints and SDK are not a guaranteed public API. Their availability can change independently of this project. QR account login requires your Tuya Smart or Smart Life app account and internet access during setup. The bridge's device control path is local LAN communication.
@@ -29,7 +31,7 @@ For the setup UI, set **both** `SETUP_USERNAME` and `SETUP_PASSWORD` in `.env` b
 
 The wizard uses the same general QR-sharing integration path used by `tuya-local` (`tuya-device-sharing-sdk` / `tuya_sharing.LoginControl` and `Manager`). It does not ask for Tuya IoT developer Access ID/Secret. QR login returns account/device information and local keys; the LAN scan is a separate operation used to find local IPs and protocol versions. A device missing a key or not reachable on the LAN cannot be automatically added as a local Wi-Fi device.
 
-# protocol versions
+### protocol versions
 
 Valid options are, 3.1, 3.2, 3.3, 3.4, 3.5, 3.22. Some 3.2, 3.22 and maybe 3.4 devices may be misdetected as 3.3 (or vice-versa), so if your device does not seem to respond to commands reliably, try selecting between those protocol versions. Protocol 3.22 is a special case, that enables tinytuya's "device22" detection with protocol 3.3. Previously we let tinytuya auto-detect this, but it was found to sometimes misdetect genuine 3.3 devices as device22 which stops them receiving updates, so an explicit version was added to enable the device22 detection.
 
@@ -57,6 +59,7 @@ For a device whose configured name is `office_plug`:
 | Topic | Direction | Meaning |
 |---|---|---|
 | `tuya/office_plug/state` | publish | JSON with converted `values` (by alias) and `units` |
+| `tuya/office_plug/diagnostics` | publish | JSON health: `online`, `last_seen`, `failures`, `last_error`, address, version |
 | `tuya/office_plug/raw` | publish | JSON with the untouched raw `dps` exactly as the device reported them |
 | `tuya/office_plug/state/<alias>` | publish | Individual converted value; only if `mqtt.publish_individual_topics: true` (off by default, duplicates `state`) |
 | `tuya/office_plug/availability` | publish | `online` / `offline` |
@@ -84,6 +87,8 @@ View it with `docker compose logs -f tuya-mqtt`. Changing `config.yml` restarts 
 
 ## Manual YAML configuration
 
+`config/config.yml` holds the MQTT settings and, for each device, only its connection details:
+
 ```yaml
 mqtt:
   host: 192.168.1.10
@@ -94,32 +99,50 @@ mqtt:
   retain: true
 
 devices:
-  - name: Office Plug
+  - name: office_plug
     id: "0123456789abcdef0123"
     address: 192.168.1.50
     local_key: "replace-with-device-local-key"
     version: 3.3
-    poll_interval: 10
-    datapoints:
-      switch:
-        id: "1"
-        type: bool
-      voltage:
-        id: "20"
-        type: float
-        divisor: 10
-        unit: V
-      current:
-        id: "22"
-        type: float
-        divisor: 1000
-        unit: A
-      power:
-        id: "23"
-        type: float
-        divisor: 1000
-        unit: W
+    product_id: "37mnhia3pojleqfh"
 ```
+
+Everything else about a device goes in its own file in `config/devices/` (see `config/devices/office_plug.yml.example`):
+
+```yaml
+# config/devices/office_plug.yml
+id: "0123456789abcdef0123"     # matches the device in config.yml
+poll_interval: 10
+datapoints:
+  switch:
+    id: "1"
+    type: bool
+  voltage:
+    id: "20"
+    type: float
+    divisor: 10
+    unit: V
+  current:
+    id: "18"
+    type: float
+    divisor: 1000
+    unit: A
+  power:
+    id: "19"
+    type: float
+    divisor: 10
+    unit: W
+```
+
+A device file is matched to its device by the `id:` inside it, not by its file name, so renaming a device in `config.yml` does not orphan its file. It can hold any option except the connection details: `datapoints`, `definition`, `enabled`, `poll_interval`, `timeout`, `offline_after_failures`. A device without a file simply has no extra settings. Files in `devices/` must end in `.yml` or `.yaml` (`.bak` and `.example` files are ignored). Device files contain no secrets (the local key stays in `config.yml`), so you can share them. `TUYA_DEVICES_DIR` moves the folder.
+
+The bridge reloads automatically when `config.yml` or any device file changes. Saving from the setup UI keeps this layout: it moves any datapoints or options found inline in `config.yml` into the device's file, and keeps the previous `config.yml` and any replaced device file as `.bak` copies. To convert an existing inline config now, without opening the UI:
+
+```bash
+docker compose exec tuya-mqtt python -m tuya_mqtt.config split
+```
+
+Inline settings in `config.yml` still work if you leave them there; when a device also has a file, the file's values win.
 
 Each mapping key (`switch`, `voltage`, etc.) is the human-readable alias. `id` is the Tuya DP number. Supported value types are `bool`, `int`, `float`, `str`, and `raw`. `scale` or its clearer synonym `divisor` converts numeric values as `raw / divisor`; `unit` is included in the combined state JSON under `units`. Optional `values` maps raw enum values to readable labels. For commands, `commands` (or `enum`) maps readable command values back to the device's raw values. Raw DP IDs remain accepted for commands, so existing integrations remain compatible. DP IDs and scaling are model-specific: verify them for the exact device before using the example values.
 
@@ -127,9 +150,62 @@ The `state` payload contains only converted `values` keyed by alias plus `units`
 
 The bridge and the setup UI run in the single `tuya-mqtt` container. `config/config.yml` is mounted read/write; when the setup UI saves it (or you edit it by hand), the bridge detects the change and restarts itself within a couple of seconds, with no `docker compose restart` needed. Set `SETUP_ENABLED=false` in `.env` to run the bridge only.
 
+## Device definitions (tuya-local)
+
+Instead of writing every datapoint into `config.yml`, a device only needs its basic details. What each datapoint means can come from a definition file of the [tuya-local](https://github.com/make-all/tuya-local) project (MIT licence), which has one YAML file per device type.
+
+Only the files you point at are downloaded; the whole repository is never fetched.
+
+1. Find your device's file on GitHub (the `custom_components/tuya_local/devices` folder) and copy its address, for example `https://github.com/make-all/tuya-local/blob/main/custom_components/tuya_local/devices/<file>.yaml`.
+2. Paste it into the **Definition URL** column when you add the device in the setup UI, or into **Fetch from GitHub** in the datapoint editor (section 4). Only `github.com` and `raw.githubusercontent.com` addresses over https are accepted, the file is limited to 1 MB, and it must parse as a definition with at least one usable datapoint.
+3. The file is stored in `data/definitions/` (its source address is recorded next to it). A device saved with a URL gets `definition: <file>` in its device file. Other devices whose `product_id` is listed in a stored file use it automatically, so you only fetch each device type once.
+4. Datapoints from the file become the device's aliases with scaling and units applied. Units are used as the file gives them, so a current in mA stays mA.
+
+```yaml
+devices:
+  - name: office_plug
+    id: "..."
+    address: 192.168.1.50
+    local_key: "..."
+    version: 3.3
+    product_id: "37mnhia3pojleqfh"
+```
+
+and in `config/devices/office_plug.yml`:
+
+```yaml
+id: "..."
+definition: plug.yaml        # optional when product_id is listed in a stored file
+```
+
+Rules:
+
+- If a device has its own `datapoints:` (in its device file), those are used as written and no definition is applied automatically. An explicit `definition:` is merged underneath your own datapoints, alias by alias, and yours win. `definition: none` turns definitions off for a device.
+- Sensors are read-only, so commands to them are refused. Datapoints marked `force: true` are requested explicitly on every poll, which some energy plugs need before they report readings.
+- If a device has no datapoints and nothing matches, the bridge logs once which stored files could describe it, ranked by how many of its datapoints they cover. The datapoint editor shows the same suggestions. Check a suggestion against the live values before saving it.
+- `python -m tuya_mqtt.definitions fetch <github address>`, `... match <product id>` and `... suggest 1,9,18,19,20` do the same from the command line (`docker compose exec tuya-mqtt ...`).
+
+Supported from the definition format: DP names and types, `scale`, simple `dps_val` to `value` mappings (also used for commands), `unit`, `readonly`, `force`, and `hidden`. Not supported yet (the datapoint is still published, just without that rule): `conditions`/`constraint`, `value_redirect`, `value_mirror`, `target_range`, and decoding of `hex`/`base64`/`json` values, which are published as received. Everything is always available on the `raw` topic.
+
+## Configured devices and the datapoint editor
+
+Section 4 of the setup UI lists the devices in `config.yml` with live status from the bridge.
+
+- **Disable / Enable** sets `enabled: false` in the device's file. The device stays in `config.yml` but is no longer polled, and is reported offline.
+- **Remove** deletes the device from `config.yml`, renames its device file to `<name>.yml.bak`, and clears its retained MQTT topics from the broker. Every change made from the UI first copies the previous `config.yml` to `config.yml.bak` (mode 600; it contains your local keys), and a configuration that would be invalid is rejected without being written.
+- **Datapoints** opens the editor for that device: alias, datapoint ID, type, divisor, unit and read-only for each row, with the raw value and the converted value as the bridge is reading them right now (they update every two seconds, and the converted value follows your edits before you save). Datapoints the device reports but you have not mapped are offered as buttons. You can load rows from a stored definition file (files that fit the reported datapoints are suggested first), or fetch one from a GitHub address.
+  - Loading a file only fills the table. **Save datapoints** writes the rows into the device's file in `config/devices/`; **Use ... as the definition instead** links the device to the file and keeps `datapoints:` empty; **Reset to automatic** clears the device's own datapoints.
+  - Live values come from the bridge's own polling, so no second connection is opened to the device. A device that is not being polled (disabled, or just added) shows no live values until the bridge has read it.
+
+## Availability and diagnostics
+
+- `tuya/bridge/availability` is `online`/`offline` for the bridge itself (an MQTT last-will covers a crash).
+- `tuya/<device>/availability` is `online`/`offline` per device. A device is marked offline only after `offline_after_failures` failed polls in a row (default 3, set under `mqtt:` or per device), so one dropped poll does not flip it. Only changes are published, and known states are republished after a broker reconnect. Devices are published offline when the bridge stops or reloads its configuration, and disabled devices are published offline.
+- `tuya/<device>/diagnostics` is JSON with `online`, `last_seen`, `failures`, `last_error`, `address`, `version`, `definition` and `enabled`.
+
 ## Adding more devices
 
-Saving from the setup page adds or updates only the devices you tick and keeps every device already in `config.yml` (with its name, datapoints and other settings). Devices already configured show "configured" and are unticked by default; tick one only to refresh its IP, version or key. To remove a device, delete its entry from `config.yml`.
+Saving from the setup page adds or updates only the devices you tick and keeps every device already in `config.yml` (with its name, datapoints and other settings, which live in its device file). A new device gets a device file with `poll_interval` and an empty `datapoints:` (plus `definition:` if you gave a URL). Devices already configured show "configured" and are unticked by default; tick one only to refresh its IP, version or key. To remove a device, delete its entry from `config.yml`.
 
 ## Discovery and networking notes
 

@@ -6,3 +6,7 @@ __pycache__
 data
 config/config.yml
 config/config.yml.tmp
+
+config/config.yml.bak
+
+config/devices/*.bak

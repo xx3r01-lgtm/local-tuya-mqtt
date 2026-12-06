@@ -13,16 +13,14 @@ import threading
 from pathlib import Path
 
 from .bridge import TuyaMqttBridge
-from .config import ConfigError, load_config
+from .config import ConfigError, config_signature, load_config
 
 LOG = logging.getLogger("tuya_mqtt")
 
 
-def _mtime(path: Path) -> float | None:
-    try:
-        return path.stat().st_mtime
-    except OSError:
-        return None
+def _mtime(path: Path):
+    """Changes when config.yml or any per-device file changes."""
+    return config_signature(path)
 
 
 def _start_setup_ui() -> None:
@@ -65,7 +63,7 @@ def main() -> None:
 
     bridge: TuyaMqttBridge | None = None
     thread: threading.Thread | None = None
-    loaded_mtime: float | None = None
+    loaded_mtime = None
     warned = False
     try:
         while not stop.is_set():

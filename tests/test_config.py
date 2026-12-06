@@ -1,5 +1,7 @@
-from pathlib import Path
+import os
 import sys
+import tempfile
+from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 
 from tuya_mqtt.config import load_config, slug
@@ -51,3 +53,144 @@ def test_debug_flag(tmp_path, monkeypatch):
     assert load_config(p)["debug"] is True
     monkeypatch.setenv("TUYA_DEBUG", "false")
     assert load_config(p)["debug"] is False
+
+
+def test_enabled_and_offline_threshold_defaults():
+    from tuya_mqtt.config import parse_config
+    cfg = parse_config({"mqtt": {"host": "b", "offline_after_failures": 5}, "devices": [
+        {"name": "a", "id": "1", "address": "1.1.1.1", "local_key": "k"},
+        {"name": "b", "id": "2", "address": "1.1.1.2", "local_key": "k", "enabled": "false",
+         "offline_after_failures": 1},
+    ]})
+    a, b = cfg["devices"]
+    assert a["enabled"] is True and a["offline_after_failures"] == 5
+    assert b["enabled"] is False and b["offline_after_failures"] == 1
+
+
+def test_force_dps_come_from_the_final_datapoints():
+    from tuya_mqtt.config import parse_config
+    cfg = parse_config({"mqtt": {"host": "b"}, "devices": [{
+        "name": "a", "id": "1", "address": "1.1.1.1", "local_key": "k",
+        "datapoints": {"power": {"id": "19", "type": "int", "force": True},
+                       "v": {"id": "20", "type": "int"}}}]})
+    assert cfg["devices"][0]["force_dps"] == ["19"]
+
+
+def test_rows_round_trip_and_validation():
+    from tuya_mqtt.config import ConfigError, datapoints_to_rows, rows_to_datapoints
+    original = {"power": {"id": "19", "type": "float", "divisor": 10, "unit": "W", "readonly": True,
+                          "values": {"0": "off"}, "commands": {"off": 0}, "force": True},
+                "switch": {"id": "1", "type": "bool"}}
+    rows = datapoints_to_rows(original)
+    assert rows[0]["divisor"] == 10 and rows[1]["divisor"] == ""
+    assert rows_to_datapoints(rows) == original
+    for bad in ([{"alias": "a", "id": "1", "type": "bool"}, {"alias": "a", "id": "2", "type": "bool"}],
+                [{"alias": "a", "id": "x", "type": "bool"}],
+                [{"alias": "a", "id": "1", "type": "float", "divisor": "0"}],
+                [{"alias": "a b", "id": "1", "type": "bool"}],
+                [{"alias": "a", "id": "1", "type": "nope"}]):
+        try:
+            rows_to_datapoints(bad)
+        except ConfigError:
+            continue
+        raise AssertionError(f"expected ConfigError for {bad}")
+
+
+def _tree(tmp: Path, main: str, files: dict | None = None) -> Path:
+    os.environ.pop("TUYA_DEVICES_DIR", None)
+    (tmp / "config.yml").write_text(main)
+    for name, text in (files or {}).items():
+        (tmp / "devices").mkdir(exist_ok=True)
+        (tmp / "devices" / name).write_text(text)
+    return tmp / "config.yml"
+
+
+MAIN = """mqtt: {host: b}
+devices:
+  - {name: plug_a, id: A1, address: 1.1.1.1, local_key: k, version: 3.3, poll_interval: 99,
+     datapoints: {old: {id: "9", type: int}}}
+  - {name: plug_b, id: B2, address: 1.1.1.2, local_key: k, version: 3.3}
+"""
+
+
+def test_device_files_are_merged_by_id_and_win_over_inline_settings():
+    from tuya_mqtt.config import load_config
+    path = _tree(Path(tempfile.mkdtemp()), MAIN, {
+        "anything.yml": "id: A1\npoll_interval: 5\ndatapoints: {sw: {id: '1', type: bool}}\n",
+        "b.yaml": "id: B2\nenabled: false\n"})
+    a, b = load_config(path)["devices"]
+    assert a["poll_interval"] == 5 and list(a["datapoints"]) == ["sw"]   # file replaces the inline values
+    assert b["enabled"] is False and b["datapoints"] == {}
+
+
+def test_device_files_cannot_change_connection_details():
+    from tuya_mqtt.config import load_config
+    path = _tree(Path(tempfile.mkdtemp()), MAIN, {
+        "a.yml": "id: A1\naddress: 6.6.6.6\nlocal_key: stolen\nname: other\nversion: 3.5\n"})
+    a = load_config(path)["devices"][0]
+    assert (a["address"], a["local_key"], a["name"], a["version"]) == ("1.1.1.1", "k", "plug_a", 3.3)
+
+
+def test_bad_or_unmatched_device_files():
+    from tuya_mqtt.config import ConfigError, load_config
+    path = _tree(Path(tempfile.mkdtemp()), MAIN, {
+        "noid.yml": "poll_interval: 1\n", "stranger.yml": "id: ZZZ\npoll_interval: 1\n",
+        "plug_a.yml.bak": "id: A1\npoll_interval: 1\n", "plug_a.yml.example": "id: A1\npoll_interval: 1\n"})
+    a, b = load_config(path)["devices"]
+    assert a["poll_interval"] == 99                              # none of those files apply
+    (path.parent / "devices" / "broken.yml").write_text("id: A1\ndatapoints: [oops\n")
+    try:
+        load_config(path)
+    except ConfigError as exc:
+        assert "broken.yml" in str(exc)
+    else:
+        raise AssertionError("expected ConfigError")
+
+
+def test_signature_changes_with_config_or_device_files():
+    from tuya_mqtt.config import config_signature
+    path = _tree(Path(tempfile.mkdtemp()), MAIN)
+    first = config_signature(path)
+    assert config_signature(path.parent / "missing.yml") is None
+    (path.parent / "devices").mkdir()
+    (path.parent / "devices" / "a.yml").write_text("id: A1\n")
+    second = config_signature(path)
+    assert second != first
+    (path.parent / "devices" / "a.yml").write_text("id: A1\npoll_interval: 3\n")
+    assert config_signature(path) != second
+
+
+def test_split_and_write_config_round_trip():
+    from tuya_mqtt.config import CORE_KEYS, read_combined, split_config, write_config
+    path = _tree(Path(tempfile.mkdtemp()), MAIN)
+    combined = read_combined(path)
+    main, extras = split_config(combined)
+    assert all(set(d) <= set(CORE_KEYS) for d in main["devices"])
+    assert extras == {"A1": {"poll_interval": 99, "datapoints": {"old": {"id": "9", "type": "int"}}}}
+    write_config(path, combined)
+    assert read_combined(path) == combined                       # nothing lost by splitting
+    assert (path.parent / "devices" / "plug_a.yml").exists() and not (path.parent / "devices" / "plug_b.yml").exists()
+    assert (path.parent / "config.yml.bak").exists()
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+
+
+def test_split_command_converts_an_existing_config(capsys=None):
+    from tuya_mqtt import config as C
+    path = _tree(Path(tempfile.mkdtemp()), MAIN)
+    assert C.main(["split", "-c", str(path)]) == 0
+    assert "datapoints" not in path.read_text() and "poll_interval" not in path.read_text()
+    assert C.read_combined(path)["devices"][0]["poll_interval"] == 99
+    bad = _tree(Path(tempfile.mkdtemp()), "mqtt: {}\ndevices: []\n")
+    before = bad.read_text()
+    assert C.main(["split", "-c", str(bad)]) == 1 and bad.read_text() == before   # invalid: untouched
+
+
+def test_a_device_with_no_settings_left_has_its_file_set_aside():
+    from tuya_mqtt.config import load_config, read_combined, write_config
+    path = _tree(Path(tempfile.mkdtemp()), MAIN, {"plug_b.yml": "id: B2\nenabled: false\n"})
+    data = read_combined(path)
+    del data["devices"][1]["enabled"]                            # nothing left to store for plug_b
+    write_config(path, data)
+    assert not (path.parent / "devices" / "plug_b.yml").exists()
+    assert (path.parent / "devices" / "plug_b.yml.bak").exists()
+    assert load_config(path)["devices"][1]["enabled"] is True    # the old file no longer applies

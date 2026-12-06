@@ -1,0 +1,27 @@
+# Settings for office_plug. Copy to config/devices/office_plug.yml (the name does not matter;
+# the file is matched to the device by its id).
+id: "YOUR_DEVICE_ID"           # must equal the id in config.yml
+poll_interval: 10
+# definition: plug.yaml        # use a stored tuya-local definition instead of writing datapoints
+datapoints:
+  switch:
+    id: "1"
+    type: bool
+  # Example mappings for plugs that report voltage, current and power on DPs 20, 18 and 19.
+  # DP IDs and scaling are model-specific: confirm them with a known load (the setup UI's
+  # datapoint editor shows the raw and converted values live).
+  voltage:
+    id: "20"
+    type: float
+    divisor: 10
+    unit: V
+  current:
+    id: "18"
+    type: float
+    divisor: 1000
+    unit: A
+  power:
+    id: "19"
+    type: float
+    divisor: 10
+    unit: W

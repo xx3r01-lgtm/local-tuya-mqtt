@@ -1,7 +1,5 @@
 # tuya-mqtt
 
-coded with AI
-
 A standalone Docker-based bridge for **Tuya Wi-Fi devices → generic MQTT**. It does not require Home Assistant. Device communication on the LAN uses TinyTuya; the optional browser setup wizard uses Tuya's QR app-sharing login to obtain device metadata/local keys without a Tuya IoT developer project.
 
 > Tuya's app-sharing endpoints and SDK are not a guaranteed public API. Their availability can change independently of this project. QR account login requires your Tuya Smart or Smart Life app account and internet access during setup. The bridge's device control path is local LAN communication.
@@ -30,12 +28,6 @@ For the setup UI, set **both** `SETUP_USERNAME` and `SETUP_PASSWORD` in `.env` b
 7. Select devices with a local key and IP, then save. The wizard writes `config/config.yml` and preserves existing datapoint mappings for devices already configured.
 
 The wizard uses the same general QR-sharing integration path used by `tuya-local` (`tuya-device-sharing-sdk` / `tuya_sharing.LoginControl` and `Manager`). It does not ask for Tuya IoT developer Access ID/Secret. QR login returns account/device information and local keys; the LAN scan is a separate operation used to find local IPs and protocol versions. A device missing a key or not reachable on the LAN cannot be automatically added as a local Wi-Fi device.
-
-### protocol versions
-
-Valid options are, 3.1, 3.2, 3.3, 3.4, 3.5, 3.22. Some 3.2, 3.22 and maybe 3.4 devices may be misdetected as 3.3 (or vice-versa), so if your device does not seem to respond to commands reliably, try selecting between those protocol versions. Protocol 3.22 is a special case, that enables tinytuya's "device22" detection with protocol 3.3. Previously we let tinytuya auto-detect this, but it was found to sometimes misdetect genuine 3.3 devices as device22 which stops them receiving updates, so an explicit version was added to enable the device22 detection.
-
-At the end of this step, an attempt is made to connect to the device and see if it returns any data. For tuya protocol version 3.1 devices, the local key is only used for sending commands to the device, so if your local key is incorrect the setup will appear to work, and you will not see any problems until you try to control your device. For more recent Tuya protocol versions, the local key is used to decrypt received data as well, so an incorrect key will be detected at this step and cause an immediate failure.
 
 ## MQTT credentials via environment
 
@@ -149,6 +141,30 @@ Each mapping key (`switch`, `voltage`, etc.) is the human-readable alias. `id` i
 The `state` payload contains only converted `values` keyed by alias plus `units`. The original `dps` object is kept unchanged on the separate `.../raw` topic, so each piece of data is published once. Set `publish_individual_topics: true` under `mqtt:` to also get one `.../state/<alias>` topic per value.
 
 The bridge and the setup UI run in the single `tuya-mqtt` container. `config/config.yml` is mounted read/write; when the setup UI saves it (or you edit it by hand), the bridge detects the change and restarts itself within a couple of seconds, with no `docker compose restart` needed. Set `SETUP_ENABLED=false` in `.env` to run the bridge only.
+
+## Finding and adding devices
+
+The setup UI has three ways to get a device into `config.yml`:
+
+1. **Tuya account** (sections 1 to 3): scan the QR code, retrieve your devices, tick the ones you want. The account supplies each local key.
+2. **Scan the local network** (the Scan local network button in section 2): finds each Tuya device on the network and fills in the IP address and protocol version of the devices from your Tuya account.
+3. **Add device manually** (the button next to Scan local network in section 2): shows boxes for the name, device ID, IP address, local key and protocol version (for example `3.3`; 3.1 to 3.5 are accepted, and empty means 3.3), plus an optional product ID and definition address. There is no separate add button: the device is added when you press **Save configuration** in section 3, together with any devices ticked in the table. An open form that you have not typed anything into is ignored, and a half-filled one is reported as an error. If the ID is already configured you are asked before anything is written, and updating changes only the address, key and version (the name and datapoints are kept).
+
+How the scan works (ported from the Tuyeasie Android app's `TuyaLanScanner`, adapted to collect every device that answers): it listens on UDP ports 6666, 6667 and 7000 for the broadcasts Tuya devices send, and every two seconds sends an encrypted probe (the newer 0x6699 AES-GCM frame) to port 7000, which makes devices announce themselves. Both broadcast formats are decoded: 0x55AA (AES-ECB or plain JSON) and 0x6699 (AES-GCM), using Tuya's well-known discovery key. The probe also goes to each network interface's own broadcast address, which helps on hosts with several network cards. A scan takes about 8 seconds. Discovery can report a device's ID, address, version and product key, but never its local key. A device that is not in your Tuya account is not listed on the page, so use Add device manually in section 2 (`python -m tuya_mqtt.lan_discovery` prints everything the scan finds). `docker compose exec tuya-mqtt python -m tuya_mqtt.lan_discovery` runs a scan from the command line.
+
+Broadcasts only reach the container if it is on the host network or on the same LAN (`network_mode: host`, as in the shipped compose file, or macvlan). On Docker's default bridge network a scan finds nothing, and the page says so. Only one scan runs at a time. The scan could not be tested against real devices here, only against frames built from the documented format.
+
+### Local keys
+
+A local key may contain any printable keyboard character, including `.` and symbols such as `# $ : ; < > [ ] = & ^ | \`. The setup page stores it exactly as typed; only spaces and line breaks around it are removed, and invisible or non-keyboard characters (a pasted zero-width space or curly quote, for example) are refused with the position of the problem, because they guarantee a failed connection. A key that is not 16 characters is accepted but flagged, since that usually means it was cut short.
+
+If you edit `config.yml` by hand, put the key in quotes:
+
+```yaml
+local_key: "ab.cd#ef:gh$ij;k"
+```
+
+Unquoted, YAML can silently change a key: `ab #cd` becomes `ab`, `yes` becomes `true`, and `a: b` is an error. A bool, decimal or list is rejected with a message asking for quotes. A whole-number key that was left unquoted still works but triggers a warning at start-up, because leading zeros would be lost. The bridge also warns once at start-up about any key that is not 16 characters. Keys are never written to the logs.
 
 ## Device definitions (tuya-local)
 

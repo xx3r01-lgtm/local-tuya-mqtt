@@ -194,3 +194,70 @@ def test_a_device_with_no_settings_left_has_its_file_set_aside():
     assert not (path.parent / "devices" / "plug_b.yml").exists()
     assert (path.parent / "devices" / "plug_b.yml.bak").exists()
     assert load_config(path)["devices"][1]["enabled"] is True    # the old file no longer applies
+
+
+def test_local_key_must_be_text_except_plain_whole_numbers():
+    from tuya_mqtt.config import ConfigError, local_key_warnings, parse_config
+    def device(key):
+        return {"mqtt": {"host": "b"}, "devices": [{"name": "a", "id": "1", "address": "1.1.1.1", "local_key": key}]}
+    for bad in (True, 1.5, ["x"], {"a": 1}):                           # what an unquoted value can turn into, unrecoverably
+        try:
+            parse_config(device(bad))
+        except ConfigError as exc:
+            assert "quotes" in str(exc) and "local_key" in str(exc)
+        else:
+            raise AssertionError(f"expected ConfigError for {bad!r}")
+    assert parse_config(device("ab.cd.ef.gh.ij.k"))["devices"][0]["local_key"] == "ab.cd.ef.gh.ij.k"
+    numeric = parse_config(device(1234567890123456))["devices"][0]       # an old config with an unquoted digits-only key
+    assert numeric["local_key"] == "1234567890123456"
+    messages = local_key_warnings([numeric])
+    assert len(messages) == 1 and "without quotes" in messages[0] and "1234567890123456" not in messages[0]
+
+
+def test_odd_key_lengths_are_reported_without_revealing_the_key():
+    from tuya_mqtt.config import local_key_warnings
+    devices = [{"name": "ok", "local_key": "ab.cd.ef.gh.ij.k"}, {"name": "cut", "local_key": "sec.ret"}]
+    messages = local_key_warnings(devices)
+    assert len(messages) == 1 and "cut" in messages[0] and "7 characters" in messages[0] and "sec.ret" not in messages[0]
+
+
+def test_clean_local_key_accepts_every_printable_character():
+    from tuya_mqtt.config import ConfigError, clean_local_key
+    printable = "".join(chr(c) for c in range(0x21, 0x7F))
+    assert clean_local_key(printable)[0] == printable
+    assert clean_local_key("  a.b c.d  \n")[0] == "a.b c.d"          # outer whitespace only; an inner space is kept
+    assert clean_local_key("0123456789abcdef")[1] == []
+    assert len(clean_local_key("abc")[1]) == 1
+    for bad in ("", "  ", "a\nb", "a\x00b", "a\u200bb", "a\u00a0b", "\u201cquoted\u201d", "caf\u00e9", None, 12):
+        try:
+            clean_local_key(bad)
+        except ConfigError:
+            continue
+        raise AssertionError(f"expected ConfigError for {bad!r}")
+
+
+def test_awkward_keys_survive_config_files_exactly():
+    from tuya_mqtt.config import load_config, write_config
+    keys = ["ab.cd.ef.gh.ij.k", "$<>;[]=&^|\\xyz!@", "#abcdefghijklmno", "1234567890123456", "yes", "a: b - c",
+            "it's \"quoted\"", "12:30:45.678901", "{x}*&!%`~", ".lead", "trail."]
+    for key in keys:
+        path = _tree(Path(tempfile.mkdtemp()), "mqtt: {host: b}\ndevices: []\n")
+        data = {"mqtt": {"host": "b"}, "devices": [{"name": "a", "id": "A1", "address": "1.1.1.1", "local_key": key}]}
+        write_config(path, data)
+        assert load_config(path)["devices"][0]["local_key"] == key, key
+
+
+def test_validate_manual_device():
+    from tuya_mqtt.config import ConfigError, validate_manual_device
+    clean, warnings = validate_manual_device({"name": " Desk Lamp ", "id": "bf0123456789abcdef", "address": " 192.168.001.060".replace("001", "1").replace("060", "60"),
+                                              "local_key": "ab.cd.ef.gh.ij.k", "version": "3.5", "product_id": " p1 "})
+    assert clean == {"name": "Desk Lamp", "id": "bf0123456789abcdef", "address": "192.168.1.60",
+                     "local_key": "ab.cd.ef.gh.ij.k", "version": 3.5, "product_id": "p1"} and warnings == []
+    assert validate_manual_device({"name": "a", "id": "abcd1234", "address": "lamp.local", "local_key": "k" * 16})[0]["address"] == "lamp.local"
+    assert validate_manual_device({"name": "a", "id": "abcd1234", "address": "::1", "local_key": "k" * 16})[0]["version"] == 3.3
+    try:
+        validate_manual_device({"name": "a", "id": "abcd1234", "address": "1.1.1.1", "local_key": "k" * 16, "version": "4.0"})
+    except ConfigError as exc:
+        assert "3.1" in str(exc)
+    else:
+        raise AssertionError("expected ConfigError")

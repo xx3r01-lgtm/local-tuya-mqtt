@@ -119,6 +119,23 @@ def test_run_marks_disabled_offline_and_everything_offline_on_stop():
     assert runtime._bridge is None
 
 
+def test_start_warns_once_about_unusual_key_lengths_without_printing_the_key():
+    import logging
+    bridge, client = make_bridge()                                  # the fixture keys are 1 character long
+    records = []
+    handler = logging.Handler()
+    handler.emit = records.append
+    logging.getLogger("tuya_mqtt").addHandler(handler)
+    try:
+        bridge.stop_event.set()
+        bridge.run()
+    finally:
+        logging.getLogger("tuya_mqtt").removeHandler(handler)
+    warned = [r.getMessage() for r in records if "local_key" in r.getMessage()]
+    assert len(warned) == 2 and all("1 characters" in m for m in warned)      # plug_a and plug_c (plug_b is disabled)
+    assert not any("k" == m.split()[-1] for m in warned)
+
+
 def test_clear_topics_publishes_empty_retained_messages():
     bridge, client = make_bridge()
     bridge.clear_topics("plug_a", ["switch", "power"])

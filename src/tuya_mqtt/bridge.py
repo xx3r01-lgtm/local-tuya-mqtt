@@ -13,7 +13,7 @@ import paho.mqtt.client as mqtt
 import tinytuya
 
 from . import definitions, runtime
-from .config import load_config
+from .config import load_config, local_key_warnings
 
 LOG = logging.getLogger("tuya_mqtt")
 
@@ -290,6 +290,8 @@ class TuyaMqttBridge:
         self.client.connect(host, port, int(self.mqtt_cfg["keepalive"]))
         self.client.loop_start()
         runtime.set_bridge(self)
+        for message in local_key_warnings(self.active):
+            LOG.warning(message)
         LOG.info("tuya-mqtt started with %d Wi-Fi device(s) (%d disabled)", len(self.active),
                  len(self.devices) - len(self.active))
         for cfg in self.devices:

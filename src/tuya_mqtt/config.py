@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any
 import argparse
 import copy
+import ipaddress
 import logging
 import os
 import re
@@ -233,6 +234,15 @@ def parse_config(data: Any) -> dict[str, Any]:
         for key in ("name", "id", "address", "local_key"):
             if not device.get(key):
                 raise ConfigError(f"Each device requires {key}")
+        key = device["local_key"]
+        if isinstance(key, int) and not isinstance(key, bool):
+            # An unquoted all-digit key is read as a number. A plain whole number converts back exactly, so it
+            # keeps working, but a warning at start-up asks for quotes (leading zeros or underscores would be lost).
+            device["local_key"], device["local_key_unquoted"] = str(key), True
+        elif not isinstance(key, str):
+            raise ConfigError(
+                f"local_key for {device['name']} must be text. Put it in quotes (local_key: \"...\") so that yes/no/true/null, "
+                f"decimals, and characters such as . # : are kept exactly as written.")
         device["topic_name"] = slug(str(device["name"]))
         if device["topic_name"] in seen:
             raise ConfigError(f"Duplicate device topic name: {device['topic_name']}")
@@ -285,6 +295,79 @@ def parse_config(data: Any) -> dict[str, Any]:
     data["mqtt"] = mqtt_cfg
     data["devices"] = devices
     return data
+
+
+LOCAL_KEY_LENGTH = 16
+PROTOCOL_VERSIONS = ("3.1", "3.2", "3.3", "3.4", "3.5")
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{4,64}$")
+_HOST_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$")
+
+
+def local_key_warnings(devices: list[dict]) -> list[str]:
+    """Messages about keys that look damaged: written without quotes, or not the usual length."""
+    messages = []
+    for d in devices:
+        if d.get("local_key_unquoted"):
+            messages.append(f"local_key for {d['name']} was written without quotes and read as a number. Put it in quotes "
+                            f"in the YAML so no digits are lost (for example leading zeros).")
+        if len(d["local_key"]) != LOCAL_KEY_LENGTH:
+            messages.append(f"local_key for {d['name']} has {len(d['local_key'])} characters; Tuya local keys normally have "
+                            f"{LOCAL_KEY_LENGTH}. If it contains a space, # or :, check that it is in quotes and was not cut short.")
+    return messages
+
+
+def clean_local_key(raw: Any) -> tuple[str, list[str]]:
+    """Check a typed or pasted local key. Any printable character is accepted, including . # : $ and so on.
+
+    Only whitespace around the key is removed (paste artefacts). Invisible or non-keyboard characters are
+    refused, because they guarantee a failed connection and are almost always a copy-and-paste accident.
+    """
+    if not isinstance(raw, str):
+        raise ConfigError("The local key must be text")
+    key = raw.strip()
+    if not key:
+        raise ConfigError("Enter the local key")
+    for position, char in enumerate(key, 1):
+        code = ord(char)
+        if code < 0x20 or code > 0x7E:
+            what = "a line break or control character" if code < 0x20 or code == 0x7F else f"the character U+{code:04X}"
+            raise ConfigError(f"The local key contains {what} at position {position}. Tuya local keys use plain keyboard "
+                              f"characters; this is usually a copy-and-paste accident, so copy the key again")
+    warnings = []
+    if len(key) != LOCAL_KEY_LENGTH:
+        warnings.append(f"This local key has {len(key)} characters; Tuya local keys normally have {LOCAL_KEY_LENGTH}. "
+                        f"Check that nothing was cut off.")
+    return key, warnings
+
+
+def validate_manual_device(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Validate the fields of the add-a-device form. Returns the connection details and any warnings."""
+    name = str(raw.get("name") or "").strip()
+    if not name:
+        raise ConfigError("Enter a name for the device")
+    slug(name)  # raises when the name has no letters or numbers
+    device_id = str(raw.get("id") or "").strip()
+    if not _DEVICE_ID_RE.match(device_id):
+        raise ConfigError("The device ID must be 4 to 64 characters: letters, numbers and . _ : - only, with no spaces")
+    address = str(raw.get("address") or "").strip()
+    try:
+        address = str(ipaddress.ip_address(address))
+    except ValueError:
+        # A host name never ends in an all-digit label, so this also catches mistyped addresses like 999.1.1.1.
+        if not _HOST_RE.match(address) or address.rsplit(".", 1)[-1].isdigit():
+            raise ConfigError("Enter the device's IP address (for example 192.168.1.50) or a host name") from None
+    key, warnings = clean_local_key(raw.get("local_key"))
+    version = str(raw.get("version") or "3.3").strip()
+    if version not in PROTOCOL_VERSIONS:
+        raise ConfigError(f"The protocol version must be one of {', '.join(PROTOCOL_VERSIONS)}")
+    product_id = str(raw.get("product_id") or "").strip()
+    if product_id and (len(product_id) > 64 or any(c.isspace() for c in product_id)):
+        raise ConfigError("The product ID cannot contain spaces and must be at most 64 characters")
+    clean: dict[str, Any] = {"name": name, "id": device_id, "address": address, "local_key": key,
+                             "version": float(version)}
+    if product_id:
+        clean["product_id"] = product_id
+    return clean, warnings
 
 
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_-]+$")
